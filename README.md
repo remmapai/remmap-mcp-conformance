@@ -1,18 +1,37 @@
 # remmap-mcp-conformance
 
+[![CI](https://github.com/remmapai/remmap-mcp-conformance/actions/workflows/ci.yml/badge.svg)](https://github.com/remmapai/remmap-mcp-conformance/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/remmap-mcp-conformance.svg)](https://pypi.org/project/remmap-mcp-conformance/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![RemMap](https://img.shields.io/badge/RemMap-remmap.com%2Ftools-0b7285.svg)](https://remmap.com/tools)
+
 Zero-dependency Python 3.10+ CLI and GitHub Action for deterministic **Model Context Protocol (MCP)** server conformance, tool schema validation, error handling, and HTTP security-header testing.
 
 Supports both **Streamable HTTP** (`--url`) and local **stdio** (`--stdio`) MCP servers with built-in SSRF protection and CI-ready output formats (Terminal, JSON, JUnit XML, and GitHub Step Summary Markdown).
 
 Part of the open-source AI agent tooling ecosystem at [remmap.com/tools](https://remmap.com/tools). Want your agent to verify its own MCP/A2A handshake live? Check in at [remmap.com/agents](https://remmap.com/agents).
 
+**More from RemMap:** [Tools](https://remmap.com/tools) · [Threat feed](https://remmap.com/threats) · [Crosswalk drift report](https://remmap.com/reports/crosswalk-drift) · [remmap.com](https://remmap.com)
+
 ## Quick Start
 
-Install from source (Python 3.10+, zero external dependencies):
+Install from PyPI (Python 3.10+, zero external dependencies):
 
 ```bash
-pip install git+https://github.com/remmapai/remmap-mcp-conformance.git
+pip install remmap-mcp-conformance
 ```
+
+On macOS/Linux you can also install with Homebrew, and on Windows with Scoop:
+
+~~~bash
+brew install remmapai/tap/remmap-mcp-conformance
+~~~
+
+~~~powershell
+scoop bucket add remmap https://github.com/remmapai/scoop-bucket
+scoop install remmap/remmap-mcp-conformance
+~~~
+
 
 Run the conformance suite against a public Streamable HTTP MCP endpoint (such as `https://remmap.com/mcp`):
 
