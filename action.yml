@@ -1,0 +1,184 @@
+name: "RemMap MCP Conformance"
+description: "Zero-dependency MCP server conformance, schema, and security-header test suite for CI (Streamable HTTP & stdio)."
+author: "RemMap"
+branding:
+  icon: "check-circle"
+  color: "blue"
+
+inputs:
+  url:
+    description: "Streamable HTTP MCP server endpoint URL (http or https). Use either url or stdio."
+    required: false
+    default: ""
+  stdio:
+    description: "Command string to launch a local stdio MCP server. Use either url or stdio."
+    required: false
+    default: ""
+  allow-private:
+    description: "Allow loopback, private, link-local, and Tailscale IPs for url (true/false)."
+    required: false
+    default: "false"
+  max-ms:
+    description: "Optional latency SLA in milliseconds for initialize + tools/list."
+    required: false
+    default: ""
+  timeout-ms:
+    description: "Per-request timeout in milliseconds."
+    required: false
+    default: "10000"
+  headers:
+    description: "Extra HTTP headers, one 'Name: value' per line."
+    required: false
+    default: ""
+  auth-token:
+    description: "Optional Bearer token sent as Authorization header. Pass from a secret."
+    required: false
+    default: ""
+  strict-headers:
+    description: "Treat missing recommended HTTP security headers as required failures (true/false)."
+    required: false
+    default: "false"
+  format:
+    description: "Report format: text, json, junit, or markdown."
+    required: false
+    default: "markdown"
+  report-file:
+    description: "Path to write the conformance report."
+    required: false
+    default: "mcp-conformance-report.md"
+  fail-on-error:
+    description: "Fail the workflow step when required conformance checks fail (true/false)."
+    required: false
+    default: "true"
+
+outputs:
+  status:
+    description: "Overall status: pass, pass-with-warnings, fail, or error."
+    value: ${{ steps.run.outputs.status }}
+  passed:
+    description: "Number of passed checks."
+    value: ${{ steps.run.outputs.passed }}
+  failed:
+    description: "Number of failed checks."
+    value: ${{ steps.run.outputs.failed }}
+  report-file:
+    description: "Path of the report file written by this run."
+    value: ${{ steps.run.outputs.report-file }}
+
+runs:
+  using: "composite"
+  steps:
+    - id: run
+      shell: bash
+      env:
+        INPUT_URL: ${{ inputs.url }}
+        INPUT_STDIO: ${{ inputs.stdio }}
+        INPUT_ALLOW_PRIVATE: ${{ inputs.allow-private }}
+        INPUT_MAX_MS: ${{ inputs.max-ms }}
+        INPUT_TIMEOUT_MS: ${{ inputs.timeout-ms }}
+        INPUT_HEADERS: ${{ inputs.headers }}
+        INPUT_AUTH_TOKEN: ${{ inputs.auth-token }}
+        INPUT_STRICT_HEADERS: ${{ inputs.strict-headers }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_REPORT_FILE: ${{ inputs.report-file }}
+        INPUT_FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set +e
+        args=()
+        if [ -n "$INPUT_URL" ]; then
+          args+=(--url "$INPUT_URL")
+        elif [ -n "$INPUT_STDIO" ]; then
+          args+=(--stdio "$INPUT_STDIO")
+        else
+          echo "::error::Either 'url' or 'stdio' input must be provided."
+          echo "status=error" >> "$GITHUB_OUTPUT"
+          exit 2
+        fi
+        if [ "$INPUT_ALLOW_PRIVATE" = "true" ]; then
+          args+=(--allow-private)
+        fi
+        if [ -n "$INPUT_MAX_MS" ]; then
+          args+=(--max-ms "$INPUT_MAX_MS")
+        fi
+        if [ -n "$INPUT_TIMEOUT_MS" ]; then
+          args+=(--timeout-ms "$INPUT_TIMEOUT_MS")
+        fi
+        if [ "$INPUT_STRICT_HEADERS" = "true" ]; then
+          args+=(--strict-headers)
+        fi
+        if [ -n "$INPUT_HEADERS" ]; then
+          while IFS= read -r line; do
+            [ -n "$line" ] && args+=(-H "$line")
+          done <<< "$INPUT_HEADERS"
+        fi
+        if [ -n "$INPUT_AUTH_TOKEN" ]; then
+          export REMMAP_MCP_TOKEN="$INPUT_AUTH_TOKEN"
+        fi
+
+        JSON_TMP="$(mktemp)"
+        PYTHONPATH="$ACTION_PATH/src" python3 -m remmap_mcp_conformance "${args[@]}" --format json --output "$JSON_TMP" > /dev/null
+        RC=$?
+
+        PYTHONPATH="$ACTION_PATH/src" python3 - <<'PY' "$JSON_TMP" "$INPUT_FORMAT" "$INPUT_REPORT_FILE" "$RC"
+        import json, os, sys
+        from pathlib import Path
+        from remmap_mcp_conformance.checks import CheckResult, ConformanceReport
+        from remmap_mcp_conformance.report import render_report
+
+        json_path, fmt, out_file, rc = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+        gh_out = os.environ.get("GITHUB_OUTPUT")
+        gh_sum = os.environ.get("GITHUB_STEP_SUMMARY")
+
+        if not Path(json_path).exists() or Path(json_path).stat().st_size == 0:
+            if gh_out:
+                with open(gh_out, "a", encoding="utf-8") as f:
+                    f.write("status=error\npassed=0\nfailed=0\nreport-file=\n")
+            sys.exit(0)
+
+        data = json.loads(Path(json_path).read_text(encoding="utf-8"))
+        checks = [
+            CheckResult(
+                id=c["id"],
+                name=c["name"],
+                category=c["category"],
+                status=c["status"],
+                required=c["required"],
+                duration_ms=c["duration_ms"],
+                detail=c["detail"],
+                evidence=c.get("evidence", ""),
+            )
+            for c in data["checks"]
+        ]
+        rep = ConformanceReport(
+            target=data["target"],
+            transport=data["transport"],
+            started_at=data["started_at"],
+            total_ms=data["total_ms"],
+            protocol_version=data["server"]["protocol_version"],
+            server_name=data["server"]["name"],
+            server_version=data["server"]["version"],
+            tool_count=data["server"]["tool_count"],
+            checks=checks,
+        )
+        rendered = render_report(rep, fmt)
+        Path(out_file).parent.mkdir(parents=True, exist_ok=True)
+        Path(out_file).write_text(rendered, encoding="utf-8")
+        print(rendered)
+
+        if gh_sum and fmt == "markdown":
+            with open(gh_sum, "a", encoding="utf-8") as f:
+                f.write(rendered + "\n")
+        if gh_out:
+            with open(gh_out, "a", encoding="utf-8") as f:
+                f.write(f"status={rep.status}\n")
+                f.write(f"passed={rep.passed_count}\n")
+                f.write(f"failed={rep.failed_count}\n")
+                f.write(f"report-file={out_file}\n")
+        PY
+        rm -f "$JSON_TMP"
+
+        if [ "$INPUT_FAIL_ON_ERROR" = "true" ] && [ "$RC" -ne 0 ]; then
+          exit "$RC"
+        fi
+        exit 0

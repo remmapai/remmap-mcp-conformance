@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run unit tests
+        run: PYTHONPATH=src python -m unittest discover -s tests -p 'test_*.py' -v
+
+  action-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Start local compliant mock HTTP MCP server
+        run: |
+          python tests/serve_mock.py --port 8766 &
+          for i in $(seq 1 20); do curl -s -o /dev/null -X OPTIONS http://127.0.0.1:8766/mcp && break; sleep 0.25; done
+      - name: Composite Action passes against compliant HTTP server
+        id: http_ok
+        uses: ./
+        with:
+          url: http://127.0.0.1:8766/mcp
+          allow-private: "true"
+          max-ms: "2000"
+          strict-headers: "true"
+          format: markdown
+      - name: Verify HTTP Action outputs
+        shell: bash
+        run: |
+          test "${{ steps.http_ok.outputs.status }}" = "pass"
+          test "${{ steps.http_ok.outputs.failed }}" = "0"
+      - name: Composite Action passes against compliant stdio server
+        id: stdio_ok
+        uses: ./
+        with:
+          stdio: "python3 tests/serve_mock.py --stdio"
+          max-ms: "2000"
+          format: junit
+          report-file: conformance.junit.xml
+      - name: Verify stdio Action outputs
+        shell: bash
+        run: |
+          test "${{ steps.stdio_ok.outputs.status }}" = "pass"
+          test -s conformance.junit.xml
+      - name: Start broken mock HTTP MCP server
+        run: |
+          python tests/serve_mock.py --port 8767 --mode broken &
+          for i in $(seq 1 20); do curl -s -o /dev/null -X OPTIONS http://127.0.0.1:8767/mcp && break; sleep 0.25; done
+      - name: Composite Action fails against broken server
+        id: http_bad
+        uses: ./
+        continue-on-error: true
+        with:
+          url: http://127.0.0.1:8767/mcp
+          allow-private: "true"
+      - name: Verify failure behavior
+        shell: bash
+        run: |
+          test "${{ steps.http_bad.outcome }}" = "failure"
+          test "${{ steps.http_bad.outputs.status }}" = "fail"
+      - name: Loopback is blocked by default (SSRF protection)
+        shell: bash
+        run: |
+          if PYTHONPATH=src python -m remmap_mcp_conformance --url http://127.0.0.1:8766/mcp; then
+            echo "Expected loopback target to be blocked by SSRF guard"
+            exit 1
+          fi
